@@ -21,6 +21,7 @@ OWN = [
     hogs.Rule("KEEP", "~/.local/state/app/outbox", ""),
     hogs.Rule("ASK", "~/.local/state/scratch/*", ""),
     hogs.Rule("ASK", "~/.local/state/scratch", ""),
+    hogs.Rule("ASK", "~/.local/state/*", ""),
 ]
 
 

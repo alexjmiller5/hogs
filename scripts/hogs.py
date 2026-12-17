@@ -76,7 +76,7 @@ RULES = [
     Rule("ASK", "/Library/Developer/CoreSimulator", "simulator runtimes: xcrun simctl runtime list"),
     Rule("KEEP", "~/Library/Developer/Xcode/Archives", "release archives with crash symbols"),
     Rule("KEEP", "~/Library/Application Support/MobileSync", "iPhone backups"),
-    Rule("ASK", "~/.local/state/*", "app state; old migrations and rollouts inside are often finished"),
+    Rule("KEEP", "~/.local/state/*", "app state"),
     Rule("KEEP", "~/.local/share/*", "app data"),
     Rule("KEEP", "~/.colima", "Linux VM disk for containers: docker system df"),
     Rule("KEEP", "~/.codex", "Codex sessions and state"),
@@ -373,7 +373,7 @@ def in_use(path, ps_output, opened):
 
 
 def busy_children(item, ps_output, opened):
-    """A fixed folder (Trash, agent-scratch) holds unrelated things, so judge each alone."""
+    """A fixed folder (Trash, Downloads) holds unrelated things, so judge each alone."""
     if item["command"] or not item["fixed"]:
         return set()
     try:
