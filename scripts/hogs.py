@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path, PurePath
 from typing import NamedTuple
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 GB = 10**9
 HOME = str(Path.home())
 # The per-user /var/folders/xx/yyy directory; _CS_DARWIN_USER_DIR is its 0/ child.
@@ -240,25 +240,95 @@ def disk():
     }
 
 
-def nix_system_bytes():
-    if not shutil.which("nix"):
-        return 0
-    fields = subprocess.run(["nix", "path-info", "-S", "/run/current-system"],
-                            capture_output=True, text=True).stdout.split()
-    return int(fields[1]) if len(fields) > 1 else 0
+def nix_closure():
+    """(profiles, sizes, references) of everything the installed system and user profiles need."""
+    links = ["/run/current-system/sw", f"/etc/profiles/per-user/{os.path.basename(HOME)}", HOME + "/.nix-profile"]
+    profiles = [p for p in map(os.path.realpath, links) if p.startswith("/nix/store/") and os.path.exists(p)]
+    system = os.path.realpath("/run/current-system")
+    roots = [p for p in [system, *profiles] if os.path.exists(p)]
+    if not roots or not shutil.which("nix"):
+        return [], {}, {}
+    ask = ["nix", "--extra-experimental-features", "nix-command", "path-info", "--recursive", "--json"]
+    for version in (["--json-format", "1"], []):  # older Nix has one format and no such option
+        done = subprocess.run(ask + version + roots, capture_output=True, text=True)
+        if done.returncode == 0:
+            break
+    else:
+        return [], {}, {}
+    info = json.loads(done.stdout)
+    if isinstance(info, list):
+        info = {entry["path"]: entry for entry in info}
+    return (profiles, {p: entry["narSize"] for p, entry in info.items()},
+            {p: [r for r in entry["references"] if r != p] for p, entry in info.items()})
+
+
+def program_name(path):
+    name = re.sub(r"^[0-9a-z]{32}-", "", os.path.basename(path))
+    name = re.sub(r"^(python3|perl5)\.[\d.]+-", "", name)
+    name = re.sub(r"-(man|info|doc|bin|lib|dev)$", "", name)
+    return re.sub(r"-(wrapper|env)$", "", re.sub(r"(-wrapper)?-v?\d[\w.+-]*$", "", name))
+
+
+def nix_programs(profiles, sizes, references):
+    """Installed programs by the space that returns when they go.
+
+    Files several programs need are a row of their own naming all of them. Files
+    that anything else needs, or more than four programs, belong to nobody.
+    """
+    profiles, waiting = set(), list(profiles)
+    while waiting:
+        profile = waiting.pop()
+        profiles.add(profile)
+        waiting += [r for r in references.get(profile, ()) if r.endswith("-home-manager-path")]
+    programs = {}
+    for profile in profiles:
+        for path in references.get(profile, ()):
+            if path not in profiles:
+                programs.setdefault(program_name(path), set()).add(path)
+    installed = set().union(*programs.values())
+
+    def needed(start, stop):
+        seen, stack = set(), list(start)
+        while stack:
+            path = stack.pop()
+            if path not in seen:
+                seen.add(path)
+                if path not in stop:
+                    stack += references.get(path, ())
+        return seen
+
+    used = {r for refs in references.values() for r in refs}
+    # Walk from the top without entering a program: what is reached is not any program's own.
+    other = needed(set(references) - used, profiles | installed)
+    owners = {}
+    for name, paths in programs.items():
+        for path in needed(paths, profiles) - (other - installed):
+            owners.setdefault(path, set()).add(name)
+    rows = {}
+    for path, names in owners.items():
+        if len(names) <= 4:
+            row = rows.setdefault(frozenset(names), {"bytes": 0, "programs": sorted(names), "background": sorted(
+                name for name in names if programs[name] & other)})
+            row["bytes"] += sizes[path]
+    return sorted(rows.values(), key=lambda row: (-row["bytes"], row["programs"]))
+
+
+def nix_report():
+    profiles, sizes, references = nix_closure()
+    return {"nix_current": sum(sizes.values()), "nix_programs": nix_programs(profiles, sizes, references)}
 
 
 def collect(minimum, timeout, rules, show):
     """Measure everything; show(report, done, count, left) runs at the start and after each folder."""
     report = disk() | {
-        "nix_current": 0, "unlisted": 0, "unmeasured": 0,
+        "nix_current": 0, "nix_programs": [], "unlisted": 0, "unmeasured": 0,
         "busy": busy(processes(), own_programs(rules)), "unfinished": [], "items": [],
     }
     left, measured = targets(), 0
     count = len(left)
     show(report, 0, count, left)
     with ThreadPoolExecutor(8) as pool:
-        nix = pool.submit(nix_system_bytes) if report["nix_used"] else None
+        nix = pool.submit(nix_report) if report["nix_used"] else None
         waiting = {pool.submit(measure, root, timeout): root for root in left}
         try:
             for future in as_completed(waiting):
@@ -275,11 +345,14 @@ def collect(minimum, timeout, rules, show):
                     report["items"].sort(key=lambda r: (ORDER.index(r["verdict"]), -r["bytes"], r["path"]))
                 report["unlisted"] = max(0, report["data_used"] - sum(r["bytes"] for r in report["items"]))
                 report["unmeasured"] = max(0, report["data_used"] - measured)
+                if nix and nix.done():
+                    report |= nix.result()
                 show(report, count - len(left), count, left)
         except KeyboardInterrupt:
             pool.shutdown(wait=False, cancel_futures=True)
             raise
-        report["nix_current"] = nix.result() if nix else 0
+        if nix:
+            report |= nix.result()
     return report
 
 
@@ -302,17 +375,17 @@ def show_line(report, done, count, left):
     print(f"\r\033[K{line[:shutil.get_terminal_size().columns - 1]}", end="", file=sys.stderr, flush=True)
 
 
-def live_frame(report, done, count, left, color, size):
+def live_frame(report, done, count, left, color, size, minimum):
     """The report so far, cut to the screen. KEEP comes last, so it is what gets cut."""
-    lines = render(report, color, size.columns, done=False).splitlines()
+    lines = render(report, color, size.columns, minimum, done=False).splitlines()
     lines[1:1] = [progress_line(done, count, left)[:size.columns]]
     return lines[:size.lines - 1]
 
 
-def show_sections(color):
+def show_sections(color, minimum):
     def show(report, done, count, left):
         if left:
-            frame = live_frame(report, done, count, left, color, shutil.get_terminal_size())
+            frame = live_frame(report, done, count, left, color, shutil.get_terminal_size(), minimum)
             # Home, then clear each line's tail and everything below: no flicker.
             print("\033[H" + "".join(line + "\033[K\n" for line in frame) + "\033[J", end="", flush=True)
     return show
@@ -538,7 +611,7 @@ def clean(report, verdict, pick, yes, rules):
     return int(failed)
 
 
-def render(report, color, width, done=True):
+def render(report, color, width, minimum, done=True):
     def gb(n):
         return f"{n / GB:6.1f}"
 
@@ -561,6 +634,18 @@ def render(report, color, width, done=True):
         out += ["", f"\033[1;{COLORS[verdict]}m{head}\033[0m" if color else head]
         for r in rows:
             line = f"{gb(r['bytes'])}  {short(r['path']):<52}  {r['note']}"
+            out.append(line[:width].rstrip() if width else line.rstrip())
+    # `clean` cannot remove programs, so they follow the same size floor as SAFE items.
+    rows = [r for r in report["nix_programs"] if r["bytes"] >= minimum / 5]
+    if rows:
+        head = "NIX   programs you installed; to uninstall one, remove it from your Nix config"
+        out += ["", f"\033[1;35m{head}\033[0m" if color else head]
+        for r in rows:
+            notes = ["shared, returns when all of them go"] if len(r["programs"]) > 1 else []
+            if r["background"]:
+                notes.append("also used by " + ("a service or another package" if len(r["programs"]) == 1
+                                                else "a service or another package: " + ", ".join(r["background"])))
+            line = f"{gb(r['bytes'])}  {' + '.join(r['programs']):<52}  {'; '.join(notes)}"
             out.append(line[:width].rstrip() if width else line.rstrip())
     if not done:
         return "\n".join(out)
@@ -613,7 +698,7 @@ def main():
         # The alternate screen keeps the half-finished report out of the scrollback.
         print("\033[?1049h\033[?25l", end="", flush=True)
     try:
-        report = collect(args.min * GB, args.timeout, rules, show_sections(color) if live else show_line)
+        report = collect(args.min * GB, args.timeout, rules, show_sections(color, args.min * GB) if live else show_line)
     finally:
         if live:
             print("\033[?25h\033[?1049l", end="", flush=True)
@@ -622,7 +707,7 @@ def main():
     if args.json:
         print(json.dumps(report, indent=1))
     else:
-        print(render(report, color, shutil.get_terminal_size().columns if tty else 0))
+        print(render(report, color, shutil.get_terminal_size().columns if tty else 0, args.min * GB))
 
 
 if __name__ == "__main__":

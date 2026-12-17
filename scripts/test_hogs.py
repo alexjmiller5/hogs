@@ -150,11 +150,48 @@ class Live(unittest.TestCase):
 
     def test_frame_fits_the_screen_and_starts_with_free_space(self):
         item = {"bytes": hogs.GB, "verdict": "KEEP", "path": "/x", "note": "n"}
-        report = {"free": 5 * hogs.GB, "total": 9 * hogs.GB, "data_used": 0, "nix_used": 0, "busy": [], "items": [item] * 50}
-        frame = hogs.live_frame(report, 1, 2, ["/a"], False, os.terminal_size((80, 20)))
+        report = {"free": 5 * hogs.GB, "total": 9 * hogs.GB, "data_used": 0, "nix_used": 0, "busy": [], "items": [item] * 50,
+                  "nix_programs": []}
+        frame = hogs.live_frame(report, 1, 2, ["/a"], False, os.terminal_size((80, 20)), hogs.GB)
         self.assertEqual(len(frame), 19)
         self.assertTrue(frame[0].startswith("5.0 GB free") and "1/2" in frame[1])
         self.assertTrue(all(any(line.startswith(v) for line in frame) for v in hogs.ORDER))
+
+
+class Nix(unittest.TestCase):
+    def programs(self, **installed):
+        """Closure: system -> profile -> installed, plus system -> a service using `vm`."""
+        def path(name):
+            return f"/nix/store/{'0' * 32}-{name}"
+        refs = {"system": ["profile", "service"], "profile": ["home-manager-path"], "home-manager-path": list(installed),
+                "service": ["vm-1.0", "libc"], "vm-1.0": ["qemu"], "qemu": ["libc"], "libc": [], **installed}
+        for needs in installed.values():
+            refs |= {name: [] for name in needs if name not in refs}
+        refs = {path(k): [path(v) for v in vs] for k, vs in refs.items()}
+        rows = hogs.nix_programs([path("profile")], dict.fromkeys(refs, 10), refs)
+        return {" ".join(row["programs"]): (row["bytes"], row["background"]) for row in rows}
+
+    def test_own_shared_and_service_files(self):
+        rows = self.programs(**{"oci-cli-3.9": ["sdk", "libc"], "cargo-1.9": ["llvm"], "rustc-wrapper-1.9": ["llvm"],
+                                "vm-1.0": ["qemu"]})
+        self.assertEqual(rows, {
+            "oci-cli": (20, []),  # itself and its sdk; libc stays for the service
+            "cargo": (10, []), "rustc": (10, []), "cargo rustc": (10, []),
+            "vm": (20, ["vm"]),  # a service needs it too, and its qemu goes with it
+        })
+
+    def test_files_of_many_programs_belong_to_none(self):
+        rows = self.programs(**{f"{n}-1": ["python"] for n in "abcde"})
+        self.assertEqual(sum(size for size, _ in rows.values()), 50)
+
+    def test_names(self):
+        for path, name in {"oci-cli-3.96.3": "oci-cli", "python3.14-mitmproxy-12.3.1": "mitmproxy", "cherri-v2.4.0": "cherri",
+                           "git-2.56.1-man": "git", "7zz-26.06": "7zz", "flighty-sync-env": "flighty-sync"}.items():
+            self.assertEqual(hogs.program_name(f"/nix/store/{'a' * 32}-{path}"), name)
+
+    def test_without_nix(self):
+        with patch.object(hogs.shutil, "which", return_value=None):
+            self.assertEqual(hogs.nix_report(), {"nix_current": 0, "nix_programs": []})
 
 
 class Clean(unittest.TestCase):

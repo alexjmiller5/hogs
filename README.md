@@ -22,6 +22,10 @@ ASK  probably removable, check first, 18.8 GB
 | `hogs clean ask` | Delete the ASK section |
 | `hogs clean --pick` | Choose ASK items by number |
 
+With Nix, the report also lists the programs you installed by the space that comes back
+when you remove them, instead of raw store paths. Files several programs share are one row
+naming all of them.
+
 `clean` lists everything, asks once, then deletes permanently. It skips files in use, folders
 of running agent sessions, and anything your LaunchAgents point to. It warns about recent
 changes and uncommitted or unpushed code. In a script it only lists, unless you add `--yes`.
