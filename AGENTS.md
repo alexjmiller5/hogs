@@ -1,7 +1,10 @@
 # Hogs
 
-Single-file Python CLI for macOS, standard library only: `scripts/hogs.py`, tests in
-`scripts/test_hogs.py`. Python because the time goes to `du`, not to this code.
+Python CLIs for macOS, standard library only: `scripts/hogs.py` (report and clean, tests
+`scripts/test_hogs.py`) and `scripts/sweep.py` (`hogs-sweep`: stale Chrome signing clones and
+Xcode DerivedData, run daily by `programs.hogs.sweep` in `home-manager.nix`; `--dry-run`,
+`--chrome-only`, `--protect-path`; `.keep`/`.pending` retain a candidate; tests
+`scripts/test_sweep.py`). Python because the time goes to `du`, not to this code.
 
 - `RULES` holds only folders any Mac may have. Anything about one person's machine goes in
   their `config.toml`, never here.

@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path, PurePath
 from typing import NamedTuple
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 GB = 10**9
 HOME = str(Path.home())
 # The per-user /var/folders/xx/yyy directory; _CS_DARWIN_USER_DIR is its 0/ child.

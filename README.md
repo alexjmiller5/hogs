@@ -69,3 +69,10 @@ A path ending in a fixed name is emptied; a path with `*` is removed. A KEEP rul
 folder you delete is left in place.
 
 macOS hides some folders from the terminal. Give it Full Disk Access to count them.
+
+## Daily sweep
+
+`hogs-sweep` removes Chrome's per-launch signing clones left by killed Chromes and Xcode
+DerivedData entries idle for 14 days, skipping anything open or marked `.keep`/`.pending`.
+Preview with `hogs-sweep --dry-run`. The home-manager module runs it daily at 04:30 with
+`programs.hogs.sweep.enable = true`; log at `~/Library/Logs/hogs-sweep.log`.
